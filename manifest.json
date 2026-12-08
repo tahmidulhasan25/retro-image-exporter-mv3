@@ -1,0 +1,41 @@
+{
+  "manifest_version": 3,
+  "name": "RetroDoc Studio 98",
+  "version": "2.7",
+  "description": "Tap images on social posts to export into PDF, DOC, or Excel",
+  "permissions": ["downloads", "storage"],
+  "host_permissions": [
+    "https://*.facebook.com/*",
+    "https://*.linkedin.com/*",
+    "https://*.instagram.com/*"
+  ],
+  "icons": {
+    "16": "icons/icon16.png",
+    "32": "icons/icon32.png",
+    "48": "icons/icon48.png",
+    "128": "icons/icon128.png"
+  },
+  "background": {
+    "service_worker": "background.js"
+  },
+  "content_scripts": [
+    {
+      "matches": [
+        "https://*.facebook.com/*",
+        "https://*.linkedin.com/*",
+        "https://*.instagram.com/*"
+      ],
+      "js": ["content.js"],
+      "css": ["hover-menu.css"]
+    }
+  ],
+  "action": {
+    "default_icon": {
+      "16": "icons/icon16.png",
+      "32": "icons/icon32.png",
+      "48": "icons/icon48.png",
+      "128": "icons/icon128.png"
+    },
+    "default_title": "Open RetroDoc Studio 98"
+  }
+}
