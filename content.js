@@ -5,9 +5,9 @@
   const hasRuntime = typeof chrome !== "undefined" && chrome.runtime && typeof chrome.runtime.sendMessage === "function";
   const iconUrl = hasRuntime ? chrome.runtime.getURL("icons/icon32.png") : "";
 
-  let postImageUrls = [];
+  let activePostEl = null;
+  let activePostUrls = [];
   let tappedUrls = new Set();
-  let hideTimer = null;
   let isPinned = false;
 
   const postBar = document.createElement("div");
@@ -104,51 +104,47 @@
     if (el) el.textContent = `[${tappedUrls.size} TAPPED] Alt/Option+Click Img`;
   }
 
-  function isLikelyIconOrAvatar(img) {
+  function isPostImage(img) {
     const src = img.src || "";
-    if (!src || src.startsWith("data:image/svg")) return true;
+    if (!src || src.startsWith("data:image/svg") || src.startsWith("data:image/gif")) return false;
     const w = img.naturalWidth || img.width || 0;
     const h = img.naturalHeight || img.height || 0;
-    if (w < 160 || h < 140) return true;
-    // Skip small square profile avatars
+    if (w < 160 || h < 140) return false;
     const rect = img.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0 && rect.width <= 72 && rect.height <= 72) return true;
-    // Skip images inside nested articles (another post below)
-    return false;
+    if (rect.width > 0 && rect.height > 0 && rect.width <= 76 && rect.height <= 76) return false;
+    return true;
   }
 
-  function findScopedPost(targetEl) {
-    const article = targetEl.closest('[role="article"], article, .feed-shared-update-v2');
-    if (!article) return null;
-
-    // If user hovered/clicked directly on an image or its collage block, narrow to that visual block
-    const clickedImg = targetEl.tagName === "IMG" ? targetEl : targetEl.closest("img");
-    if (clickedImg) {
-      const visualBlock =
-        clickedImg.closest('[data-visualcompletion="media-vc-image"]')?.parentElement?.parentElement ||
-        clickedImg.closest('a[href*="/photo"], a[href*="fbid="]')?.parentElement?.parentElement ||
-        clickedImg.parentElement?.parentElement;
-      if (visualBlock && article.contains(visualBlock)) {
-        const blockImgs = [...visualBlock.querySelectorAll("img")].filter(
-          (im) => !isLikelyIconOrAvatar(im) && im.closest('[role="article"], article, .feed-shared-update-v2') === article
-        );
-        if (blockImgs.length) return { container: visualBlock, article, imgs: blockImgs };
+  function getPostContainer(targetEl) {
+    // Prefer inner article if nested articles exist
+    const allArticles = [];
+    let cur = targetEl;
+    while (cur && cur !== document.body) {
+      if (cur.matches && cur.matches('[role="article"], article, .feed-shared-update-v2')) {
+        allArticles.push(cur);
       }
+      cur = cur.parentElement;
     }
+    if (allArticles.length) return allArticles[0];
 
-    // Otherwise collect images belonging strictly to this article (excluding nested articles)
-    const directImgs = [...article.querySelectorAll("img")].filter(
-      (im) => !isLikelyIconOrAvatar(im) && im.closest('[role="article"], article, .feed-shared-update-v2') === article
-    );
-    return { container: article, article, imgs: directImgs };
+    // Photo viewer / single photo page fallback: look for main dialog or photo container
+    const dialog = targetEl.closest('[role="dialog"]');
+    if (dialog) return dialog;
+    return null;
   }
 
-  function extractPostImages(targetEl) {
-    const scoped = findScopedPost(targetEl);
-    if (!scoped || !scoped.imgs.length) return [];
+  function extractImagesFromPost(postEl) {
+    if (!postEl) return [];
+    const imgs = [...postEl.querySelectorAll("img")].filter((img) => {
+      if (!isPostImage(img)) return false;
+      // Ensure image belongs directly to this post and not to a nested sub-post
+      const nearestPost = img.closest('[role="article"], article, .feed-shared-update-v2, [role="dialog"]');
+      return nearestPost === postEl;
+    });
+
     const seen = new Set();
     const urls = [];
-    for (const img of scoped.imgs) {
+    for (const img of imgs) {
       if (!seen.has(img.src)) {
         seen.add(img.src);
         urls.push(img.src);
@@ -157,19 +153,22 @@
     return urls;
   }
 
-  function showPostBar(targetEl) {
+  function selectPost(targetEl) {
     if (dragging) return;
-    const urls = extractPostImages(targetEl);
+    const postEl = getPostContainer(targetEl);
+    if (!postEl) return;
+
+    const urls = extractImagesFromPost(postEl);
     if (!urls.length) return;
 
-    clearTimeout(hideTimer);
-    postImageUrls = urls;
+    activePostEl = postEl;
+    activePostUrls = urls;
+
     const countEl = document.getElementById("retro-post-count");
     if (countEl) countEl.textContent = `${urls.length} IMG`;
 
     if (!isPinned) {
-      const post = targetEl.closest('[role="article"], article, .feed-shared-update-v2');
-      const rect = post ? post.getBoundingClientRect() : { top: 80, right: window.innerWidth - 30 };
+      const rect = postEl.getBoundingClientRect();
       postBar.style.top = `${Math.max(12, Math.min(window.innerHeight - 60, rect.top + 10))}px`;
       postBar.style.left = `${Math.min(window.innerWidth - 400, Math.max(12, rect.right - 390))}px`;
     }
@@ -217,20 +216,30 @@
     });
   }
 
+  function getUrlsForAction() {
+    // Always prioritize explicitly tapped images if user tapped any; otherwise strictly the active clicked post's images
+    if (tappedUrls.size > 0) return [...tappedUrls];
+    if (activePostEl) {
+      const fresh = extractImagesFromPost(activePostEl);
+      if (fresh.length) activePostUrls = fresh;
+    }
+    return [...activePostUrls];
+  }
+
   async function exportHere(format, urls) {
     if (!urls || !urls.length) {
-      notify("NO IMAGES FOUND!");
+      notify("CLICK A POST FIRST (0 IMG)");
       return;
     }
 
     if (format === "csv") {
       const rows = [["Serial", "Page Title", "Image URL"], ...urls.map((u, i) => [i + 1, `"${document.title.replace(/"/g, '""')}"`, `"${u}"`])];
-      triggerBlobDownload(new Blob([rows.map((r) => r.join(",")).join("\n")], { type: "text/csv;charset=utf-8;" }), "retro_images.csv");
+      triggerBlobDownload(new Blob([rows.map((r) => r.join(",")).join("\n")], { type: "text/csv;charset=utf-8;" }), "post_images.csv");
       notify(`EXPORTED ${urls.length} ROWS TO CSV`);
       return;
     }
 
-    notify(`LOADING ${urls.length} IMAGE(S)...`);
+    notify(`EXPORTING ${urls.length} IMAGE(S) FROM POST...`);
     const loaded = [];
     for (const u of urls) {
       const j = await urlToCanvasJpeg(u);
@@ -247,7 +256,7 @@
         .map((c, i) => `<p>#${i + 1} (${c.width}x${c.height})</p><img src="${c.dataUrl}" style="max-width:100%;height:auto;" /><br/>`)
         .join("");
       const docHtml = `<html xmlns:w='urn:schemas-microsoft-com:office:word'><head><meta charset='utf-8'></head><body>${body}</body></html>`;
-      triggerBlobDownload(new Blob([docHtml], { type: "application/msword" }), "retro_images.doc");
+      triggerBlobDownload(new Blob([docHtml], { type: "application/msword" }), "post_images.doc");
       notify(`EXPORTED ${loaded.length} IMAGES TO DOC`);
       return;
     }
@@ -295,19 +304,14 @@
     for (let i = 1; i < objId; i++) pushStr(`${String(offsets[i]).padStart(10, "0")} 00000 n \n`);
     pushStr(`trailer\n<< /Size ${objId} /Root 1 0 R >>\nstartxref\n${xref}\n%%EOF`);
 
-    triggerBlobDownload(new Blob(chunks, { type: "application/pdf" }), "retro_images.pdf");
-    notify(`EXPORTED ${loaded.length} PAGES TO PDF`);
+    triggerBlobDownload(new Blob(chunks, { type: "application/pdf" }), "post_images.pdf");
+    notify(`EXPORTED ${loaded.length} PAGE(S) FROM THIS POST`);
   }
 
-  document.addEventListener("mouseover", (e) => {
-    if (e.target.closest("#retro-post-bar")) {
-      clearTimeout(hideTimer);
-      return;
-    }
-    showPostBar(e.target);
-  });
-
+  // Lock onto the exact post the user clicks
   document.addEventListener("click", (e) => {
+    if (e.target.closest("#retro-post-bar") || e.target.closest("#retro-tap-tray")) return;
+
     if (e.altKey && e.target.tagName === "IMG" && e.target.src) {
       e.preventDefault();
       e.stopPropagation();
@@ -325,21 +329,12 @@
       return;
     }
 
-    if (!e.target.closest("#retro-post-bar") && !e.target.closest("#retro-tap-tray")) {
-      showPostBar(e.target);
-    }
+    selectPost(e.target);
   }, true);
-
-  postBar.addEventListener("mouseleave", () => {
-    if (isPinned || dragging) return;
-    hideTimer = setTimeout(() => {
-      postBar.style.display = "none";
-    }, 900);
-  });
 
   postBar.addEventListener("click", async (e) => {
     e.stopPropagation();
-    const targetUrls = tappedUrls.size ? [...tappedUrls] : postImageUrls;
+    const targetUrls = getUrlsForAction();
 
     if (e.target.id === "retro-pin-bar") {
       isPinned = !isPinned;
@@ -360,14 +355,12 @@
 
   document.getElementById("retro-quick-pdf").addEventListener("click", async (e) => {
     e.stopPropagation();
-    const urls = tappedUrls.size ? [...tappedUrls] : postImageUrls;
-    await exportHere("pdf", urls);
+    await exportHere("pdf", getUrlsForAction());
   });
 
   document.getElementById("retro-open-tapped").addEventListener("click", async (e) => {
     e.stopPropagation();
-    const urls = tappedUrls.size ? [...tappedUrls] : postImageUrls;
-    await safeSendMessage({ action: "openStudioTab", format: "pdf", images: urls });
+    await safeSendMessage({ action: "openStudioTab", format: "pdf", images: getUrlsForAction() });
   });
 
   document.getElementById("retro-clear-tapped").addEventListener("click", (e) => {
