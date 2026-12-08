@@ -36,7 +36,6 @@
   `;
   document.body.appendChild(tapTray);
 
-  // Drag support for floating bar
   let dragging = false, dragDx = 0, dragDy = 0;
   postBar.querySelector(".retro-tag").addEventListener("mousedown", (e) => {
     dragging = true;
@@ -105,26 +104,62 @@
     if (el) el.textContent = `[${tappedUrls.size} TAPPED] Alt/Option+Click Img`;
   }
 
-  function isRealPhoto(img) {
-    if (!img || !img.src) return false;
+  function isLikelyIconOrAvatar(img) {
+    const src = img.src || "";
+    if (!src || src.startsWith("data:image/svg")) return true;
     const w = img.naturalWidth || img.width || 0;
     const h = img.naturalHeight || img.height || 0;
-    if (w < 140 || h < 140) return false;
-    if (img.src.startsWith("data:image/svg")) return false;
-    return true;
+    if (w < 160 || h < 140) return true;
+    // Skip small square profile avatars
+    const rect = img.getBoundingClientRect();
+    if (rect.width > 0 && rect.height > 0 && rect.width <= 72 && rect.height <= 72) return true;
+    // Skip images inside nested articles (another post below)
+    return false;
   }
 
-  function extractImages(container) {
-    const scope = container || document;
-    const imgs = [...scope.querySelectorAll("img")].filter(isRealPhoto);
-    imgs.sort((a, b) => (b.naturalWidth * b.naturalHeight) - (a.naturalWidth * a.naturalHeight));
-    return [...new Set(imgs.map((img) => img.src))];
+  function findScopedPost(targetEl) {
+    const article = targetEl.closest('[role="article"], article, .feed-shared-update-v2');
+    if (!article) return null;
+
+    // If user hovered/clicked directly on an image or its collage block, narrow to that visual block
+    const clickedImg = targetEl.tagName === "IMG" ? targetEl : targetEl.closest("img");
+    if (clickedImg) {
+      const visualBlock =
+        clickedImg.closest('[data-visualcompletion="media-vc-image"]')?.parentElement?.parentElement ||
+        clickedImg.closest('a[href*="/photo"], a[href*="fbid="]')?.parentElement?.parentElement ||
+        clickedImg.parentElement?.parentElement;
+      if (visualBlock && article.contains(visualBlock)) {
+        const blockImgs = [...visualBlock.querySelectorAll("img")].filter(
+          (im) => !isLikelyIconOrAvatar(im) && im.closest('[role="article"], article, .feed-shared-update-v2') === article
+        );
+        if (blockImgs.length) return { container: visualBlock, article, imgs: blockImgs };
+      }
+    }
+
+    // Otherwise collect images belonging strictly to this article (excluding nested articles)
+    const directImgs = [...article.querySelectorAll("img")].filter(
+      (im) => !isLikelyIconOrAvatar(im) && im.closest('[role="article"], article, .feed-shared-update-v2') === article
+    );
+    return { container: article, article, imgs: directImgs };
+  }
+
+  function extractPostImages(targetEl) {
+    const scoped = findScopedPost(targetEl);
+    if (!scoped || !scoped.imgs.length) return [];
+    const seen = new Set();
+    const urls = [];
+    for (const img of scoped.imgs) {
+      if (!seen.has(img.src)) {
+        seen.add(img.src);
+        urls.push(img.src);
+      }
+    }
+    return urls;
   }
 
   function showPostBar(targetEl) {
     if (dragging) return;
-    const post = targetEl.closest('[role="article"], article, .feed-shared-update-v2') || document.body;
-    const urls = extractImages(post);
+    const urls = extractPostImages(targetEl);
     if (!urls.length) return;
 
     clearTimeout(hideTimer);
@@ -133,10 +168,8 @@
     if (countEl) countEl.textContent = `${urls.length} IMG`;
 
     if (!isPinned) {
-      const rect = post === document.body
-        ? { top: window.innerHeight - 130, right: window.innerWidth - 20 }
-        : post.getBoundingClientRect();
-
+      const post = targetEl.closest('[role="article"], article, .feed-shared-update-v2');
+      const rect = post ? post.getBoundingClientRect() : { top: 80, right: window.innerWidth - 30 };
       postBar.style.top = `${Math.max(12, Math.min(window.innerHeight - 60, rect.top + 10))}px`;
       postBar.style.left = `${Math.min(window.innerWidth - 400, Math.max(12, rect.right - 390))}px`;
     }
